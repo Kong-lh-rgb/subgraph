@@ -73,29 +73,24 @@ class Retriever(nn.Module):
             nn.Linear(emb_size, 1)
         )
 
-    def forward(
+    def encode_entities(
         self,
         h_id_tensor,
-        r_id_tensor,
         t_id_tensor,
-        q_emb,
         entity_embs,
         num_non_text_entities,
-        relation_embs,
         topic_entity_one_hot
     ):
         device = entity_embs.device
-        
-        h_e = torch.cat(
+
+        semantic_entity_embs = torch.cat(
             [
                 entity_embs,
                 self.non_text_entity_emb(
                     torch.LongTensor([0]).to(device)).expand(num_non_text_entities, -1)
-            ]
-        , dim=0)
-        h_e_list = [h_e]
-        if self.topic_pe:
-            h_e_list.append(topic_entity_one_hot)
+            ],
+            dim=0
+        )
 
         edge_index = torch.stack([
             h_id_tensor,
@@ -106,18 +101,92 @@ class Retriever(nn.Module):
             h_id_tensor
         ], dim=0)
         dde_list = self.dde(topic_entity_one_hot, edge_index, reverse_edge_index)
-        h_e_list.extend(dde_list)
-        h_e = torch.cat(h_e_list, dim=1)
 
-        h_q = q_emb
-        # Potentially memory-wise problematic
-        h_r = relation_embs[r_id_tensor]
+        structural_feature_list = []
+        if self.topic_pe:
+            structural_feature_list.append(topic_entity_one_hot)
+        structural_feature_list.extend(dde_list)
 
-        h_triple = torch.cat([
-            h_q.expand(len(h_r), -1),
-            h_e[h_id_tensor],
-            h_r,
-            h_e[t_id_tensor]
+        if len(structural_feature_list) == 0:
+            structural_entity_embs = semantic_entity_embs.new_zeros(
+                semantic_entity_embs.shape[0], 0)
+        else:
+            structural_entity_embs = torch.cat(structural_feature_list, dim=1)
+
+        full_entity_embs = torch.cat(
+            [semantic_entity_embs, structural_entity_embs], dim=1)
+
+        aux_dict = {
+            'semantic_entity_embs': semantic_entity_embs,
+            'structural_entity_embs': structural_entity_embs,
+            'full_entity_embs': full_entity_embs,
+            'topic_entity_one_hot': topic_entity_one_hot,
+            'dde_list': dde_list,
+        }
+
+        return full_entity_embs, aux_dict
+
+    def build_triple_repr(
+        self,
+        h_id_tensor,
+        r_id_tensor,
+        t_id_tensor,
+        q_emb,
+        entity_embs,
+        num_non_text_entities,
+        relation_embs,
+        topic_entity_one_hot
+    ):
+        full_entity_embs, aux_dict = self.encode_entities(
+            h_id_tensor,
+            t_id_tensor,
+            entity_embs,
+            num_non_text_entities,
+            topic_entity_one_hot)
+
+        relation_triple_embs = relation_embs[r_id_tensor]
+        triple_repr = torch.cat([
+            q_emb.expand(len(relation_triple_embs), -1),
+            full_entity_embs[h_id_tensor],
+            relation_triple_embs,
+            full_entity_embs[t_id_tensor]
         ], dim=1)
-        
-        return self.pred(h_triple)
+
+        aux_dict.update({
+            'q_emb': q_emb,
+            'relation_triple_embs': relation_triple_embs,
+            'head_entity_repr': full_entity_embs[h_id_tensor],
+            'tail_entity_repr': full_entity_embs[t_id_tensor],
+            'h_id_tensor': h_id_tensor,
+            'r_id_tensor': r_id_tensor,
+            't_id_tensor': t_id_tensor,
+        })
+
+        return triple_repr, aux_dict
+
+    def forward(
+        self,
+        h_id_tensor,
+        r_id_tensor,
+        t_id_tensor,
+        q_emb,
+        entity_embs,
+        num_non_text_entities,
+        relation_embs,
+        topic_entity_one_hot,
+        return_aux=False
+    ):
+        h_triple, aux_dict = self.build_triple_repr(
+            h_id_tensor,
+            r_id_tensor,
+            t_id_tensor,
+            q_emb,
+            entity_embs,
+            num_non_text_entities,
+            relation_embs,
+            topic_entity_one_hot)
+
+        pred_logits = self.pred(h_triple)
+        if return_aux:
+            return pred_logits, aux_dict
+        return pred_logits
