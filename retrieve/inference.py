@@ -14,27 +14,42 @@ from src.setup import set_seed, prepare_sample
 
 DEFAULT_RERANK_CONFIG = {
     'enable': False,
-    'mode': 'motif_mlp',
+    'mode': 'dual_signal_mlp',
     'top_n': 50,
-    'alpha': 1.0,
-    'beta': 0.12,
-    'blend_mode': 'correction',
-    'protected_top_k': 3,
+    'enable_struct_branch': True,
+    'enable_direct_branch': True,
+    'lambda_struct': 0.14,
+    'lambda_direct': 0.22,
+    'delta_clip': 0.18,
+    'protect_top_k': 3,
+    'protect_down_clip': 0.03,
+    'protect_up_clip': 0.08,
     'hidden_dim': 64,
     'num_epochs': 8,
     'lr': 1e-3,
     'weight_decay': 1e-4,
     'positive_weight': 6.0,
-    'rank_loss_weight': 0.5,
+    'rank_loss_weight': 1.0,
     'hard_negative_top_k': 20,
     'hard_negative_weight': 2.0,
     'deep_positive_weight': 1.5,
     'rank_margin': 0.1,
+    'direct_rank_margin': 0.05,
     'auto_tune': True,
-    'beta_candidates': [0.08, 0.12, 0.16, 0.20, 0.28],
-    'protected_top_k_candidates': [2, 3, 5],
-    'motif_loss_weight': 1.0,
-    'triple_loss_weight': 1.0,
+    'lambda_struct_candidates': [0.08, 0.12, 0.14, 0.18],
+    'lambda_direct_candidates': [0.12, 0.18, 0.22, 0.28],
+    'protect_top_k_candidates': [2, 3, 5],
+    'motif_loss_weight': 0.10,
+    'triple_loss_weight': 0.35,
+    'w_motif': 0.10,
+    'w_triple': 0.35,
+    'w_rank': 1.0,
+    'w_direct': 0.55,
+    'top10_weight': 0.35,
+    'top5_weight': 0.45,
+    'top3_weight': 0.60,
+    'positive_pair_depth_weight': 1.0,
+    'negative_pair_topheavy_weight': 1.0,
     'pair_partial_target': 0.15,
     'shared_partial_target': 0.08,
     'bridge_partial_target': 0.10,
@@ -60,21 +75,31 @@ def get_rerank_config(config, args):
     if args.enable_rerank:
         rerank_config['enable'] = True
         if args.rerank_mode is None:
-            rerank_config['mode'] = 'motif_mlp'
+            rerank_config['mode'] = rerank_config.get('mode', 'dual_signal_mlp')
+
+    if getattr(args, 'rerank_beta', None) is not None and getattr(args, 'rerank_lambda_struct', None) is None:
+        rerank_config['lambda_struct'] = args.rerank_beta
+    if getattr(args, 'rerank_protected_top_k_legacy', None) is not None and getattr(args, 'rerank_protect_top_k', None) is None:
+        rerank_config['protect_top_k'] = args.rerank_protected_top_k_legacy
 
     override_map = {
         'rerank_mode': 'mode',
         'rerank_top_n': 'top_n',
-        'rerank_alpha': 'alpha',
-        'rerank_beta': 'beta',
-        'rerank_blend_mode': 'blend_mode',
-        'rerank_protected_top_k': 'protected_top_k',
+        'rerank_enable_struct_branch': 'enable_struct_branch',
+        'rerank_enable_direct_branch': 'enable_direct_branch',
+        'rerank_lambda_struct': 'lambda_struct',
+        'rerank_lambda_direct': 'lambda_direct',
+        'rerank_delta_clip': 'delta_clip',
+        'rerank_protect_top_k': 'protect_top_k',
+        'rerank_protect_down_clip': 'protect_down_clip',
+        'rerank_protect_up_clip': 'protect_up_clip',
         'rerank_hidden_dim': 'hidden_dim',
         'rerank_num_epochs': 'num_epochs',
         'rerank_lr': 'lr',
         'rerank_weight_decay': 'weight_decay',
         'rerank_positive_weight': 'positive_weight',
         'rerank_rank_loss_weight': 'rank_loss_weight',
+        'rerank_direct_rank_margin': 'direct_rank_margin',
         'rerank_hard_negative_top_k': 'hard_negative_top_k',
         'rerank_hard_negative_weight': 'hard_negative_weight',
         'rerank_deep_positive_weight': 'deep_positive_weight',
@@ -82,11 +107,34 @@ def get_rerank_config(config, args):
         'rerank_auto_tune': 'auto_tune',
         'rerank_max_train_pairs': 'max_train_pairs',
         'rerank_fit_split': 'fit_split',
+        'rerank_w_motif': 'w_motif',
+        'rerank_w_triple': 'w_triple',
+        'rerank_w_rank': 'w_rank',
+        'rerank_w_direct': 'w_direct',
+        'rerank_top10_weight': 'top10_weight',
+        'rerank_top5_weight': 'top5_weight',
+        'rerank_top3_weight': 'top3_weight',
+        'rerank_positive_pair_depth_weight': 'positive_pair_depth_weight',
+        'rerank_negative_pair_topheavy_weight': 'negative_pair_topheavy_weight',
     }
     for arg_name, config_name in override_map.items():
         arg_val = getattr(args, arg_name)
         if arg_val is not None:
             rerank_config[config_name] = arg_val
+
+    mode = rerank_config.get('mode', 'dual_signal_mlp')
+    if mode == 'motif_mlp':
+        rerank_config['enable_struct_branch'] = True
+        rerank_config['enable_direct_branch'] = False
+    elif mode == 'directness_mlp':
+        rerank_config['enable_struct_branch'] = False
+        rerank_config['enable_direct_branch'] = True
+    elif mode == 'dual_signal_mlp':
+        rerank_config['enable_struct_branch'] = True
+        rerank_config['enable_direct_branch'] = True
+
+    if 'protected_top_k' in rerank_config and 'protect_top_k' not in rerank_config:
+        rerank_config['protect_top_k'] = rerank_config['protected_top_k']
 
     return rerank_config
 
@@ -303,19 +351,35 @@ if __name__ == '__main__':
     parser.add_argument('--enable_rerank', action='store_true',
                         help='Enable graph consistency reranking')
     parser.add_argument('--rerank_mode', type=str,
-                        help='Reranker mode, e.g., node_mlp')
+                        help='Reranker mode: motif_mlp, directness_mlp, dual_signal_mlp')
     parser.add_argument('--rerank_top_n', type=int,
                         help='Number of top coarse triples used for reranking')
     parser.add_argument('--rerank_alpha', type=float,
-                        help='Weight of coarse score in final rerank score')
+                        help='Deprecated compatibility flag; ignored by residual reranker')
     parser.add_argument('--rerank_beta', type=float,
-                        help='Weight of consistency score in final rerank score')
+                        help='Deprecated compatibility flag; mapped to lambda_struct if lambda_struct is unset')
     parser.add_argument('--rerank_blend_mode', type=str,
-                        help='Score blend mode: correction or linear')
-    parser.add_argument('--rerank_protected_top_k', type=int,
-                        help='Number of leading coarse triples kept fixed during reranking')
+                        help='Deprecated compatibility flag; ignored by residual reranker')
+    parser.add_argument('--rerank_enable_struct_branch', type=lambda x: x.lower() == 'true',
+                        help='Whether to enable motif / graph structural branch')
+    parser.add_argument('--rerank_enable_direct_branch', type=lambda x: x.lower() == 'true',
+                        help='Whether to enable query-triple directness branch')
+    parser.add_argument('--rerank_lambda_struct', type=float,
+                        help='Residual correction weight for structural support branch')
+    parser.add_argument('--rerank_lambda_direct', type=float,
+                        help='Residual correction weight for directness branch')
+    parser.add_argument('--rerank_delta_clip', type=float,
+                        help='Clip magnitude for each residual correction term')
+    parser.add_argument('--rerank_protect_top_k', type=int,
+                        help='Top coarse triples receiving only small residual corrections')
+    parser.add_argument('--rerank_protected_top_k', dest='rerank_protected_top_k_legacy', type=int,
+                        help='Deprecated compatibility alias for --rerank_protect_top_k')
+    parser.add_argument('--rerank_protect_down_clip', type=float,
+                        help='Maximum downward correction allowed for protected triples')
+    parser.add_argument('--rerank_protect_up_clip', type=float,
+                        help='Maximum upward correction allowed for protected triples')
     parser.add_argument('--rerank_hidden_dim', type=int,
-                        help='Hidden size for the node-level rerank MLP')
+                        help='Hidden size for motif/directness rerank MLPs')
     parser.add_argument('--rerank_num_epochs', type=int,
                         help='Number of epochs used to fit the reranker')
     parser.add_argument('--rerank_lr', type=float,
@@ -326,6 +390,14 @@ if __name__ == '__main__':
                         help='Positive class weight for reranker BCE loss')
     parser.add_argument('--rerank_rank_loss_weight', type=float,
                         help='Weight of graph-wise ranking loss for reranker fitting')
+    parser.add_argument('--rerank_w_motif', type=float,
+                        help='Weight of motif BCE loss')
+    parser.add_argument('--rerank_w_triple', type=float,
+                        help='Weight of final triple BCE loss')
+    parser.add_argument('--rerank_w_rank', type=float,
+                        help='Weight of top-heavy pairwise ranking loss')
+    parser.add_argument('--rerank_w_direct', type=float,
+                        help='Weight of directness BCE/rank losses')
     parser.add_argument('--rerank_hard_negative_top_k', type=int,
                         help='Top-K coarse negatives used in hard-negative ranking loss')
     parser.add_argument('--rerank_hard_negative_weight', type=float,
@@ -334,6 +406,18 @@ if __name__ == '__main__':
                         help='Weight multiplier for deeper positive nodes in BCE loss')
     parser.add_argument('--rerank_rank_margin', type=float,
                         help='Margin term for hard-negative ranking loss')
+    parser.add_argument('--rerank_direct_rank_margin', type=float,
+                        help='Margin term for directness-focused pairwise ranking loss')
+    parser.add_argument('--rerank_top10_weight', type=float,
+                        help='Extra top-heavy weight for top-10 coarse items')
+    parser.add_argument('--rerank_top5_weight', type=float,
+                        help='Extra top-heavy weight for top-5 coarse items')
+    parser.add_argument('--rerank_top3_weight', type=float,
+                        help='Extra top-heavy weight for top-3 coarse items')
+    parser.add_argument('--rerank_positive_pair_depth_weight', type=float,
+                        help='Extra weight for deeper positive pairs in rank loss')
+    parser.add_argument('--rerank_negative_pair_topheavy_weight', type=float,
+                        help='Extra weight for front negative pairs in rank loss')
     parser.add_argument('--rerank_auto_tune', dest='rerank_auto_tune', action='store_true',
                         help='Enable automatic beta/protected_top_k tuning on fit split')
     parser.add_argument('--rerank_no_auto_tune', dest='rerank_auto_tune', action='store_false',
