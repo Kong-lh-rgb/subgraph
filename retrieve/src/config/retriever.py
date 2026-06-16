@@ -6,14 +6,26 @@ from .base import EnvYaml
 class DatasetYaml(pydantic.BaseModel):
     name: str
     text_encoder_name: str
+    question_analysis_emb_dir: str | None = None
+    question_analysis_required: bool = False
 
 class DDEYaml(pydantic.BaseModel):
     num_rounds: int
     num_reverse_rounds: int
+    relation_aware: bool = False
+    gate_hidden_dim: int | None = None
+    gate_dropout: float = 0.0
+    relation_mix: float = 0.5
+    use_directional_gates: bool = True
+    temperature: float = 1.0
+    condition_source: str = 'question'
+    analysis_mix: float = 0.7
 
 class RetrieverYaml(pydantic.BaseModel):
     topic_pe: bool
     DDE_kwargs: DDEYaml
+    llm_ref_kwargs: dict = pydantic.Field(default_factory=dict)
+    structural_gate_kwargs: dict = pydantic.Field(default_factory=dict)
 
 class OptimizerYaml(pydantic.BaseModel):
     lr: float
@@ -21,66 +33,16 @@ class OptimizerYaml(pydantic.BaseModel):
 class EvalYaml(pydantic.BaseModel):
     k_list: str
 
-class RerankYaml(pydantic.BaseModel):
-    enable: bool = False
-    mode: str = 'dual_signal_mlp'
-    top_n: int = 50
-    enable_struct_branch: bool = True
-    enable_direct_branch: bool = True
-    lambda_struct: float = 0.14
-    lambda_direct: float = 0.22
-    delta_clip: float = 0.18
-    protect_top_k: int = 3
-    protected_top_k: int = 3
-    protect_down_clip: float = 0.03
-    protect_up_clip: float = 0.08
-    hidden_dim: int = 64
-    num_epochs: int = 8
-    lr: float = 1e-3
-    weight_decay: float = 1e-4
-    positive_weight: float = 6.0
-    rank_loss_weight: float = 1.0
-    hard_negative_top_k: int = 20
-    hard_negative_weight: float = 2.0
-    deep_positive_weight: float = 1.5
-    rank_margin: float = 0.1
-    direct_rank_margin: float = 0.05
-    auto_tune: bool = True
-    lambda_struct_candidates: list[float] = [0.08, 0.12, 0.14, 0.18]
-    lambda_direct_candidates: list[float] = [0.12, 0.18, 0.22, 0.28]
-    protect_top_k_candidates: list[int] = [2, 3, 5]
-    protected_top_k_candidates: list[int] = [2, 3, 5]
-    motif_loss_weight: float = 0.10
-    triple_loss_weight: float = 0.35
-    w_motif: float = 0.10
-    w_triple: float = 0.35
-    w_rank: float = 1.0
-    w_direct: float = 0.55
-    top10_weight: float = 0.35
-    top5_weight: float = 0.45
-    top3_weight: float = 0.60
-    positive_pair_depth_weight: float = 1.0
-    negative_pair_topheavy_weight: float = 1.0
-    pair_partial_target: float = 0.15
-    shared_partial_target: float = 0.08
-    bridge_partial_target: float = 0.10
-    bridge_fanout: int = 4
-    support_top_k: int = 3
-    support_count_scale: float = 6.0
-    support_max_weight: float = 0.45
-    support_topk_weight: float = 0.30
-    support_mean_weight: float = 0.15
-    support_count_weight: float = 0.10
-    chain_type_weight: float = 1.0
-    bridge_type_weight: float = 1.1
-    shared_type_weight: float = 0.9
-    max_train_pairs: int = 200000
-    fit_split: str = 'val'
+class LossYaml(pydantic.BaseModel):
+    contrastive_weight: float = 0.0
+    contrastive_temperature: float = 0.07
+    max_hard_negatives: int = 256
 
 class RetrieverExpYaml(pydantic.BaseModel):
     num_epochs: int
     patience: int
     save_prefix: str
+    max_train_edges: int | None = None
 
 class RetrieverTrainYaml(pydantic.BaseModel):
     env: EnvYaml
@@ -88,7 +50,7 @@ class RetrieverTrainYaml(pydantic.BaseModel):
     retriever: RetrieverYaml
     optimizer: OptimizerYaml
     eval: EvalYaml
-    rerank: RerankYaml = RerankYaml()
+    loss: LossYaml = pydantic.Field(default_factory=LossYaml)
     train: RetrieverExpYaml
 
 def load_yaml(config_file):

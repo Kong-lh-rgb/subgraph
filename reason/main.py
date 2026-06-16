@@ -8,7 +8,7 @@ from pathlib import Path
 
 from preprocess.prepare_data import get_data
 from preprocess.prepare_prompts import get_prompts_for_data
-from llm_utils import llm_init, llm_inf_all
+from llm_utils import llm_init, llm_inf_all_batch
 
 from metrics.evaluate_results_corrected import eval_results as eval_results_corrected
 from metrics.evaluate_results import eval_results as eval_results_original
@@ -52,14 +52,15 @@ def load_checkpoint(file_path):
     return []
 
 
-def eval_all(pred_file_path, run, subset, split=None, eval_hops=-1):
+def eval_all(pred_file_path, run, subset, split=None, eval_hops=-1, samples_to_eval_path=None):
 
     print("=" * 50)
     print("=" * 50)
     print(f"Evaluating on subset: {subset}")
 
     print("Results:")
-    hit1, f1, prec, recall, em, tw, mi_f1, mi_prec, mi_recall, total_cnt, no_ans_cnt, no_ans_ratio, hal_score, stats = eval_results_corrected(str(pred_file_path), cal_f1=True, subset=subset, split=split, eval_hops=eval_hops)
+    hit1, f1, prec, recall, em, tw, mi_f1, mi_prec, mi_recall, total_cnt, no_ans_cnt, no_ans_ratio, hal_score, stats = eval_results_corrected(
+        str(pred_file_path), cal_f1=True, subset=subset, split=split, eval_hops=eval_hops, samples_to_eval_path=samples_to_eval_path)
     if subset:
         postfix = "_sub"
     else:
@@ -81,7 +82,8 @@ def eval_all(pred_file_path, run, subset, split=None, eval_hops=-1):
         for k, v in stats.items():
             run.log({f"stats{postfix}/{k}": v})
 
-    hit, _, _, _ = eval_results_original(str(pred_file_path), cal_f1=True, subset=subset, eval_hops=eval_hops)
+    hit, _, _, _ = eval_results_original(
+        str(pred_file_path), cal_f1=True, subset=subset, eval_hops=eval_hops, samples_to_eval_path=samples_to_eval_path)
     run.log({f"results{postfix}/hit": hit})
     print("=" * 50)
     print("=" * 50)
@@ -103,6 +105,7 @@ def main():
     parser.add_argument("--temperature", type=float, default=0, help="Temperature")
     parser.add_argument("--frequency_penalty", type=float, default=0.16, help="Frequency penalty")
     parser.add_argument("--thres", type=float, default=0.0, help="Threshold")
+    parser.add_argument("--batch_size", type=int, default=1, help="Reader inference batch size for vLLM")
 
     args = parser.parse_args()
     dataset_name = args.dataset_name
@@ -117,6 +120,7 @@ def main():
     temperature = args.temperature
     frequency_penalty = args.frequency_penalty
     thres = args.thres
+    batch_size = max(1, args.batch_size)
 
     pred_file_path = f"./results/KGQA/{dataset_name}/RoG/{split}/results_gen_rule_path_RoG-{dataset_name}_RoG_{split}_predictions_3_False_jsonl/predictions.jsonl"
     run_name = f"{model_name}-{prompt_mode}-{llm_mode}-{frequency_penalty}-thres_{thres}-{split}"
@@ -136,28 +140,41 @@ def main():
     raw_pred_folder_path.mkdir(parents=True, exist_ok=True)
     raw_pred_file_path = raw_pred_folder_path / f"{prompt_mode}-{llm_mode}-{frequency_penalty}-thres_{thres}-{split}-predictions-resume.jsonl"
 
-    llm = llm_init(model_name, tensor_parallel_size, max_seq_len_to_capture, max_tokens, seed, temperature, frequency_penalty)
     data = get_data(dataset_name, pred_file_path, score_dict_path, split, prompt_mode)
     sys_prompt, cot_prompt = get_defined_prompts(prompt_mode, model_name, llm_mode)
     print("Generating prompts...")
     data = get_prompts_for_data(data, prompt_mode, sys_prompt, cot_prompt, thres)
+    for each_qa in data:
+        for key in ("graph", "good_paths_rog", "good_triplets_rog", "scored_triplets"):
+            each_qa.pop(key, None)
+        each_qa.pop("question_analysis", None)
+
+    llm = llm_init(model_name, tensor_parallel_size, max_seq_len_to_capture, max_tokens, seed, temperature, frequency_penalty)
 
     print("Starting inference...")
     start_idx = len(load_checkpoint(raw_pred_file_path))
     with open(raw_pred_file_path, "a") as pred_file:
-        for idx, each_qa in enumerate(tqdm(data[start_idx:], initial=start_idx, total=len(data))):
-            res = llm_inf_all(llm, each_qa, llm_mode, model_name)
+        pending = data[start_idx:]
+        progress = tqdm(total=len(data), initial=start_idx, desc="reader inference")
+        for batch_start in range(0, len(pending), batch_size):
+            batch = pending[batch_start: batch_start + batch_size]
+            results = llm_inf_all_batch(llm, batch, llm_mode, model_name)
+            for each_qa, res in zip(batch, results):
+                for key in ("graph", "good_paths_rog", "good_triplets_rog", "scored_triplets"):
+                    each_qa.pop(key, None)
+                each_qa.pop("question_analysis", None)
 
-            del each_qa["graph"], each_qa["good_paths_rog"], each_qa["good_triplets_rog"], each_qa["scored_triplets"]
-
-            each_qa["prediction"] = res[0]
-            save_checkpoint(pred_file, each_qa)
+                each_qa["prediction"] = res[0]
+                save_checkpoint(pred_file, each_qa)
+            pred_file.flush()
+            progress.update(len(batch))
+        progress.close()
 
     # If the processing completes, rename the files to remove the "resume" flag
     final_pred_file_path = raw_pred_file_path.with_name(raw_pred_file_path.stem.replace("-resume", "") + raw_pred_file_path.suffix)
     os.rename(raw_pred_file_path, final_pred_file_path)
-    eval_all(final_pred_file_path, run, subset=True)
-    eval_all(final_pred_file_path, run, subset=False)
+    eval_all(final_pred_file_path, run, subset=True, samples_to_eval_path=score_dict_path)
+    eval_all(final_pred_file_path, run, subset=False, samples_to_eval_path=score_dict_path)
 
 
 if __name__ == "__main__":

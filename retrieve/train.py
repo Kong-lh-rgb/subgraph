@@ -25,11 +25,13 @@ def eval_epoch(config, device, data_loader, model):
     for sample in tqdm(data_loader):
         h_id_tensor, r_id_tensor, t_id_tensor, q_emb, entity_embs,\
         num_non_text_entities, relation_embs, topic_entity_one_hot,\
-        target_triple_probs, a_entity_id_list = prepare_sample(device, sample)
+        target_triple_probs, a_entity_id_list, analysis_emb,\
+        analysis_step_embs, analysis_step_mask = prepare_sample(device, sample)
 
         pred_triple_logits = model(
             h_id_tensor, r_id_tensor, t_id_tensor, q_emb, entity_embs,
-            num_non_text_entities, relation_embs, topic_entity_one_hot).reshape(-1)
+            num_non_text_entities, relation_embs, topic_entity_one_hot,
+            analysis_emb, analysis_step_embs, analysis_step_mask).reshape(-1)
         
         # Triple ranking
         sorted_triple_ids_pred = torch.argsort(
@@ -64,38 +66,109 @@ def eval_epoch(config, device, data_loader, model):
     
     return metric_dict
 
-def train_epoch(device, train_loader, model, optimizer):
+def contrastive_ranking_loss(logits, targets, temperature, max_hard_negatives):
+    targets = targets.reshape(-1)
+    logits = logits.reshape(-1)
+    pos_mask = targets > 0
+    neg_mask = ~pos_mask
+
+    if pos_mask.sum().item() == 0 or neg_mask.sum().item() == 0:
+        return logits.new_tensor(0.)
+
+    pos_logits = logits[pos_mask]
+    neg_logits = logits[neg_mask]
+    num_hard_negatives = min(max_hard_negatives, len(neg_logits))
+    if num_hard_negatives <= 0:
+        return logits.new_tensor(0.)
+
+    hard_neg_ids = torch.topk(
+        neg_logits.detach(),
+        k=num_hard_negatives,
+        largest=True
+    ).indices
+    hard_neg_logits = neg_logits[hard_neg_ids]
+
+    scaled_pos_logits = pos_logits / temperature
+    scaled_selected_logits = torch.cat(
+        [pos_logits, hard_neg_logits],
+        dim=0
+    ) / temperature
+
+    return torch.logsumexp(scaled_selected_logits, dim=0) - torch.logsumexp(
+        scaled_pos_logits, dim=0)
+
+def train_epoch(config, device, train_loader, model, optimizer):
     model.train()
     epoch_loss = 0
+    epoch_bce_loss = 0
+    epoch_contrastive_loss = 0
+    num_train_steps = 0
+    num_skipped_oversized = 0
+
+    max_train_edges = config['train'].get('max_train_edges')
+    loss_config = config.get('loss', {})
+    contrastive_weight = float(loss_config.get('contrastive_weight', 0.0))
+    contrastive_temperature = max(
+        float(loss_config.get('contrastive_temperature', 0.07)),
+        1e-6
+    )
+    max_hard_negatives = max(int(loss_config.get('max_hard_negatives', 256)), 0)
+
     for sample in tqdm(train_loader):
+        if max_train_edges is not None and len(sample[0]) > max_train_edges:
+            num_skipped_oversized += 1
+            continue
+
         h_id_tensor, r_id_tensor, t_id_tensor, q_emb, entity_embs,\
         num_non_text_entities, relation_embs, topic_entity_one_hot,\
-        target_triple_probs, a_entity_id_list = prepare_sample(device, sample)
+        target_triple_probs, a_entity_id_list, analysis_emb,\
+        analysis_step_embs, analysis_step_mask = prepare_sample(device, sample)
             
         if len(h_id_tensor) == 0:
             continue
 
         pred_triple_logits = model(
             h_id_tensor, r_id_tensor, t_id_tensor, q_emb, entity_embs,
-            num_non_text_entities, relation_embs, topic_entity_one_hot)
+            num_non_text_entities, relation_embs, topic_entity_one_hot,
+            analysis_emb, analysis_step_embs, analysis_step_mask)
         target_triple_probs = target_triple_probs.to(device).unsqueeze(-1)
-        loss = F.binary_cross_entropy_with_logits(
+        bce_loss = F.binary_cross_entropy_with_logits(
             pred_triple_logits, target_triple_probs)
+        contrastive_loss = pred_triple_logits.new_tensor(0.)
+        if contrastive_weight > 0:
+            contrastive_loss = contrastive_ranking_loss(
+                pred_triple_logits.reshape(-1),
+                target_triple_probs.reshape(-1),
+                contrastive_temperature,
+                max_hard_negatives
+            )
+        loss = bce_loss + contrastive_weight * contrastive_loss
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
         
-        loss = loss.item()
-        epoch_loss += loss
+        epoch_loss += loss.item()
+        epoch_bce_loss += bce_loss.item()
+        epoch_contrastive_loss += contrastive_loss.item()
+        num_train_steps += 1
     
-    epoch_loss /= len(train_loader)
+    if num_train_steps > 0:
+        epoch_loss /= num_train_steps
+        epoch_bce_loss /= num_train_steps
+        epoch_contrastive_loss /= num_train_steps
     
-    log_dict = {'loss': epoch_loss}
+    log_dict = {
+        'loss': epoch_loss,
+        'bce_loss': epoch_bce_loss,
+        'contrastive_loss': epoch_contrastive_loss,
+        'num_train_steps': num_train_steps,
+        'num_skipped_oversized': num_skipped_oversized,
+    }
     return log_dict
 
 def main(args):
     # Modify the config file for advanced settings and extensions.
-    config_file = f'configs/retriever/{args.dataset}.yaml'
+    config_file = args.config_path or f'configs/retriever/{args.dataset}.yaml'
     config = load_yaml(config_file)
     
     device = torch.device('cuda:0')
@@ -147,12 +220,22 @@ def main(args):
                 val_log[f'val/{key}'] = val
             wandb.log(val_log)
 
-        train_log_dict = train_epoch(device, train_loader, model, optimizer)
+        train_log_dict = train_epoch(config, device, train_loader, model, optimizer)
         
         train_log_dict.update({
             'num_patient_epochs': num_patient_epochs,
             'epoch': epoch
         })
+        print(
+            f"epoch={epoch} "
+            f"loss={train_log_dict['loss']:.6f} "
+            f"bce={train_log_dict['bce_loss']:.6f} "
+            f"contrastive={train_log_dict['contrastive_loss']:.6f} "
+            f"steps={train_log_dict['num_train_steps']} "
+            f"skipped_oversized={train_log_dict['num_skipped_oversized']} "
+            f"patience={num_patient_epochs}",
+            flush=True
+        )
         wandb.log(train_log_dict)
         if num_patient_epochs == config['train']['patience']:
             break
@@ -163,6 +246,11 @@ if __name__ == '__main__':
     parser = ArgumentParser()
     parser.add_argument('-d', '--dataset', type=str, required=True, 
                         choices=['webqsp', 'cwq'], help='Dataset name')
+    parser.add_argument(
+        '--config_path',
+        type=str,
+        default=None,
+        help='Optional retriever config path. Defaults to configs/retriever/{dataset}.yaml')
     args = parser.parse_args()
     
     main(args)

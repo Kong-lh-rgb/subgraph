@@ -1,0 +1,22 @@
+# 2 Related Work — draft v0.1 (2026-06-12)
+
+> Status: drafted by Claude. ALL citations verified via web search 2026-06-12 (metadata in refs.md). Add any must-cite papers Linghang names. Numbers for the §4 main-table baselines (RoG/GNN-RAG/ToG/G-Retriever F1/Hit on WebQSP/CWQ) are NOT pulled yet — fetch + verify before the table.
+
+## 2.1 Retrieval for KG-grounded question answering
+
+A large body of KGQA work improves the retrieval that feeds a (usually frozen) reader LLM. RoG [Luo et al., 2024] trains an LLM to generate relation-path plans and retrieves grounded reasoning paths for the reader; GNN-RAG [Mavromatis and Karypis, 2025] uses a GNN to reason over a dense subgraph and returns answer candidates with their shortest paths for verbalization; G-Retriever [He et al., 2024] casts subgraph retrieval as a prize-collecting Steiner-tree problem. SubgraphRAG [Li et al., 2025]—the backbone we build on—scores triples with a lightweight MLP over directional structural-distance features and passes the top-$K$ to a frozen reader. These methods make the retrieved evidence better: higher recall, better paths, fewer distractors. Our structure-guided retriever (§3.2) is in the same spirit and reuses the SubgraphRAG backbone, but it differs from RoG's plans in that the question structure is injected as a soft signal without any reader fine-tuning, and—more importantly—retrieval is not where our main gains come from: even with stronger retrieval the frozen reader leaves much of the retrieved answer unused (§4.3), and it is this reader-side gap that we target.
+
+## 2.2 Iterative and agentic KGQA
+
+A second line treats the LLM as an agent that interleaves retrieval and reasoning over many rounds. ToG [Sun et al., 2024] runs LLM-guided beam search over the KG, iteratively exploring entities and relations; GoG [Xu et al., 2024] adds a thinking–searching–generating loop that can even generate missing triples for incomplete graphs. These methods are powerful but issue an unbounded number of LLM calls per question and are tightly coupled to the agent's prompting and to the reader being able to drive the search. Our method issues no iterative retrieval: the graph is retrieved once and the frozen reader is invoked a fixed number of times (once per view), trading the open-ended agent loop for a bounded, parallelizable read-and-aggregate step that works with an off-the-shelf 8B reader.
+
+## 2.3 Using retrieved evidence on the reader side
+
+Our contribution is closest to work on how a frozen LLM uses evidence it has already been given. "Lost in the middle" [Liu et al., 2024] shows that a reader's accuracy depends strongly on *where* relevant evidence sits in its context—presence is not enough, organization matters; this is the reader-side phenomenon our method exploits. SuRe [Kim et al., 2024] builds, for open-domain text QA, a per-candidate summary of the retrieved passages and selects the candidate whose summary is most valid and best-ranked. Self-consistency [Wang et al., 2023] samples several reasoning paths from the same prompt and marginalizes to the most consistent answer. We share the goal of extracting more from a frozen reader but differ from each: rather than re-ordering a single context, summarizing per candidate with extra generation calls, or resampling one prompt, we organize the *same* retrieved KG evidence into three complementary structured views (one of which, the candidate-centric view, is closest to SuRe's answer-centred layout), read each once, and aggregate the pooled answers with a scorer grounded in both the knowledge graph and the extracted question structure. The diversity therefore comes from how the evidence is structured—which we show beats sampling diversity at equal reader budget (§4.4)—and every surviving answer is checked against the graph rather than chosen by reader agreement alone.
+
+<!-- TODO before camera-ready:
+- add any must-cite papers Linghang names (advisor's line, recent 2025/2026 KGQA)
+- sharpen the RoG contrast if a reviewer pushes: RoG plan = relation paths for retrieval+reasoning (LLM trained); ours = one structured analysis reused across retrieval, evidence organization, AND answer scoring, reader frozen
+- optional families if space: question decomposition (DecAF / least-to-most), KG-RAG surveys, evidence re-ranking for RAG
+- pull + VERIFY WebQSP/CWQ numbers for RoG/GNN-RAG/ToG/G-Retriever for the §4 main table (do NOT invent)
+-->

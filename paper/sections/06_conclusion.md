@@ -1,0 +1,9 @@
+# 6 Conclusion — draft v0.1 (2026-06-12)
+
+> Status: drafted by Claude. PENDING Linghang review. Deliberately independent of the in-progress cross-reader (Llama-70B) run; claims scoped to what is settled.
+
+We revisited knowledge-graph question answering from the reader's side. Across two benchmarks we found that when a frozen reader fails, the retrieved evidence usually already contains the answer, and that simply re-organizing the same evidence recovers a large fraction of these failures—an evidence hand-off gap between retriever and reader that better retrieval alone does not close.
+
+We introduced READ-KG, which makes this gap actionable through a single structured analysis of the question that threads through the whole pipeline: it softly conditions a structure-guided retriever, organizes the retrieved evidence into three complementary reader-oriented views that a frozen reader answers independently, and grounds an answer-level aggregator that turns the three answer sets into one. The method adds no reader fine-tuning and no iterative retrieval. Under the same frozen 8B reader it improves over its SubgraphRAG backbone on WebQSP and CWQ, and—at an equal reader budget—its structured-view diversity outperforms sampling the same prompt, indicating that the gains come from how evidence is organized rather than from extra computation.
+
+More broadly, our results argue that for KG-grounded QA with a fixed reader, *how* retrieved evidence is organized for the reader and *how* candidate answers are verified against the graph are first-class levers, complementary to improving retrieval itself. Future work includes scaling the reader and testing transfer across reader scales and families, turning constraint cues into constraints the system can enforce, reducing the cost of multi-view reading, and extending the approach to other knowledge graphs and answer formats.

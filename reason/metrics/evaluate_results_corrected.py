@@ -22,6 +22,13 @@ from copy import deepcopy
 from datasets import load_dataset
 
 
+def _extract_prompt_topk(prompt_mode):
+    matches = re.findall(r"(\d+)", prompt_mode)
+    if len(matches) == 0:
+        raise ValueError(f"Cannot extract top-k from prompt_mode: {prompt_mode}")
+    return int(matches[0])
+
+
 def normalize(s: str) -> str:
     """Lower text and remove punctuation, articles and extra whitespace."""
     s = s.lower()
@@ -222,7 +229,7 @@ def eval_hal_score(prediction, answer, double_check, good_sample, no_ans, subgra
             return score / len(prediction), stats
 
 
-def eval_results(predict_file, cal_f1=True, split=None, subset=False, bad_samples=False, eval_hops=-1):
+def eval_results(predict_file, cal_f1=True, split=None, subset=False, bad_samples=False, eval_hops=-1, samples_to_eval_path=None):
     # only one of subset and bad_samples can be True
     assert not (subset and bad_samples)
 
@@ -246,14 +253,16 @@ def eval_results(predict_file, cal_f1=True, split=None, subset=False, bad_sample
     total_match = 0
     hal_score_list = []
 
-    if "webqsp" in predict_file:
+    if samples_to_eval_path is None and "webqsp" in predict_file:
         samples_to_eval_path = "./scored_triples/webqsp_240912_unidir_test.pth"
         dataset_name = "webqsp"
-    elif "cwq" in predict_file:
+    elif samples_to_eval_path is None and "cwq" in predict_file:
         samples_to_eval_path = "./scored_triples/cwq_240907_unidir_test.pth"
         dataset_name = "cwq"
-    else:
+    elif samples_to_eval_path is None:
         raise NotImplementedError
+    else:
+        dataset_name = "webqsp" if "webqsp" in predict_file else "cwq"
     pred_file_path = f"./results/KGQA/{dataset_name}/RoG/test/results_gen_rule_path_RoG-{dataset_name}_RoG_test_predictions_3_False_jsonl/predictions.jsonl"
     prompt_mode = predict_file.split('/')[-1].split('-')[0]
     triplets = get_data(dataset_name, pred_file_path, samples_to_eval_path, 'test', prompt_mode)
@@ -265,7 +274,7 @@ def eval_results(predict_file, cal_f1=True, split=None, subset=False, bad_sample
             triplets_dict[each['id']] = each['good_triplets_rog']
         else:
             input_triplets = [(triplet[0], triplet[1], triplet[2]) for triplet in each['scored_triplets']]
-            triplets_dict[each['id']] = unique_preserve_order(input_triplets)[:int(prompt_mode.split('_')[-1])]
+            triplets_dict[each['id']] = unique_preserve_order(input_triplets)[:_extract_prompt_topk(prompt_mode)]
 
     samples_to_eval = torch.load(samples_to_eval_path, weights_only=False)
 

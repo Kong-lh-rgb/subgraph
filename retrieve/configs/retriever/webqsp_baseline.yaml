@@ -1,0 +1,32 @@
+task: 'retriever'
+
+env:
+  num_threads: 16
+  seed: 42
+
+dataset:
+  name: 'webqsp'
+  text_encoder_name: 'gte-large-en-v1.5'
+  question_analysis_required: false
+
+retriever:
+  topic_pe: true
+  DDE_kwargs:
+    num_rounds: 2
+    num_reverse_rounds: 2
+
+optimizer:
+  lr: 1e-3
+
+eval:
+  k_list: '100'
+
+loss:
+  contrastive_weight: 0.0
+  contrastive_temperature: 0.07
+  max_hard_negatives: 256
+
+train:
+  num_epochs: 10000
+  patience: 10
+  save_prefix: 'webqsp_baseline'

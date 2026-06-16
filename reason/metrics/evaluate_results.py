@@ -92,7 +92,7 @@ def extract_topk_prediction(prediction, k=-1):
     results = sorted(results.items(), key=lambda x: x[1], reverse=True)
     return [r[0] for r in results[:k]]
 
-def eval_results(predict_file, cal_f1=True, topk = -1, subset=False, bad_samples=False, eval_hops=-1):
+def eval_results(predict_file, cal_f1=True, topk = -1, subset=False, bad_samples=False, eval_hops=-1, samples_to_eval_path=None):
     assert not (subset and bad_samples)
 
     # predict_file = os.path.join(result_path, 'predictions.jsonl')
@@ -104,11 +104,11 @@ def eval_results(predict_file, cal_f1=True, topk = -1, subset=False, bad_samples
     f1_list = []
     precission_list = []
     recall_list = []
-    if "webqsp" in predict_file:
+    if samples_to_eval_path is None and "webqsp" in predict_file:
         samples_to_eval_path = "./scored_triples/webqsp_240912_unidir_test.pth"
-    elif "cwq" in predict_file:
+    elif samples_to_eval_path is None and "cwq" in predict_file:
         samples_to_eval_path = "./scored_triples/cwq_240907_unidir_test.pth"
-    else:
+    elif samples_to_eval_path is None:
         raise NotImplementedError
     samples_to_eval = torch.load(samples_to_eval_path, weights_only=False)
 

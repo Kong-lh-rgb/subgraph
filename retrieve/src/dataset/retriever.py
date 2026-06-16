@@ -26,10 +26,15 @@ class RetrieverDataset:
         # Load pre-computed embeddings.
         emb_dict = self._load_emb(
             dataset_name, config['dataset']['text_encoder_name'], split)
+        question_analysis_emb_dict = self._load_question_analysis_emb(config, split)
 
         # Put everything together.
         self._assembly(
-            processed_dict_list, triple_score_dict, emb_dict, skip_no_path)
+            processed_dict_list,
+            triple_score_dict,
+            emb_dict,
+            question_analysis_emb_dict,
+            skip_no_path)
 
     def _load_processed(
         self,
@@ -187,11 +192,30 @@ class RetrieverDataset:
         
         return dict_file
 
+    def _load_question_analysis_emb(self, config, split):
+        analysis_emb_dir = config['dataset'].get('question_analysis_emb_dir')
+        if not analysis_emb_dir:
+            return None
+
+        file_path = os.path.join(analysis_emb_dir, f'{split}.pth')
+        if os.path.exists(file_path):
+            return torch.load(file_path, map_location='cpu')
+
+        message = (
+            f'Question analysis embedding file not found: {file_path}. '
+            'Falling back to raw question embeddings for DDE conditioning.'
+        )
+        if config['dataset'].get('question_analysis_required', False):
+            raise FileNotFoundError(message)
+        print(message)
+        return None
+
     def _assembly(
         self,
         processed_dict_list,
         triple_score_dict,
         emb_dict,
+        question_analysis_emb_dict,
         skip_no_path,
     ):
         self.processed_dict_list = []
@@ -217,6 +241,7 @@ class RetrieverDataset:
                 continue
 
             sample_i.update(emb_dict[sample_i_id])
+            self._attach_question_analysis_emb(sample_i, question_analysis_emb_dict)
 
             sample_i['a_entity'] = list(set(sample_i['a_entity']))
             sample_i['a_entity_id_list'] = list(set(sample_i['a_entity_id_list']))
@@ -236,6 +261,35 @@ class RetrieverDataset:
 
         print(f'# skipped samples: {num_skipped}')
         print(f'# relevant triples | median: {median_num_relevant} | mean: {mean_num_relevant} | max: {max_num_relevant}')
+
+    def _attach_question_analysis_emb(self, sample, question_analysis_emb_dict):
+        q_emb = sample['q_emb']
+        emb_size = q_emb.shape[-1]
+
+        fallback = {
+            'analysis_emb': q_emb.reshape(1, -1),
+            'analysis_step_embs': torch.zeros(0, emb_size),
+            'analysis_step_mask': torch.zeros(0),
+        }
+
+        if question_analysis_emb_dict is None:
+            sample.update(fallback)
+            return
+
+        analysis_item = question_analysis_emb_dict.get(sample['id'])
+        if analysis_item is None:
+            sample.update(fallback)
+            return
+
+        analysis_emb = analysis_item.get('analysis_emb', fallback['analysis_emb'])
+        analysis_step_embs = analysis_item.get(
+            'analysis_step_embs', fallback['analysis_step_embs'])
+        analysis_step_mask = analysis_item.get(
+            'analysis_step_mask', fallback['analysis_step_mask'])
+
+        sample['analysis_emb'] = analysis_emb.reshape(1, -1).float()
+        sample['analysis_step_embs'] = analysis_step_embs.reshape(-1, emb_size).float()
+        sample['analysis_step_mask'] = analysis_step_mask.reshape(-1).float()
 
     def __len__(self):
         return len(self.processed_dict_list)
@@ -259,4 +313,6 @@ def collate_retriever(data):
     
     return h_id_tensor, r_id_tensor, t_id_tensor, sample['q_emb'],\
         sample['entity_embs'], num_non_text_entities, sample['relation_embs'],\
-        sample['topic_entity_one_hot'], sample['target_triple_probs'], sample['a_entity_id_list']
+        sample['topic_entity_one_hot'], sample['target_triple_probs'],\
+        sample['a_entity_id_list'], sample['analysis_emb'],\
+        sample['analysis_step_embs'], sample['analysis_step_mask']

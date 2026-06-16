@@ -8,6 +8,7 @@
     * [Inference (Embedding Computation)](#inference-embedding-computation)
 - [1-2 Retriever Development](#1-2-retriever-development)
     * [Installation](#installation-1)
+    * [Question Analysis](#question-analysis)
     * [Training](#training)
     * [Inference](#inference)
     * [Evaluation](#evaluation)
@@ -55,6 +56,35 @@ pip install torch==2.1.0 --index-url https://download.pytorch.org/whl/cu121
 pip install torch_geometric==2.5.3
 pip install pyg_lib==0.3.1 torch_scatter==2.1.2 torch_sparse==0.6.18 -f https://data.pyg.org/whl/torch-2.1.0+cu121.html
 ```
+
+### Question Analysis
+
+Use an OpenAI-compatible chat model to extract retrieval-oriented question constraints before retrieval.
+
+```bash
+export DASHSCOPE_API_KEY=YOUR_DASHSCOPE_API_KEY
+python extract_question_analysis.py \
+  -d cwq \
+  --split test \
+  --retrieval_result_path cwq_Apr22-08:16:23/retrieval_result.pth \
+  --model qwen3.5-flash \
+  --resume \
+  --continue_on_error
+```
+
+The default output is `data_files/{dataset}/question_analysis/{split}.{model}.jsonl`. Each record contains topic entities, answer type, relation intents, reasoning steps, constraints, intermediate variables, and dependencies.
+
+Embed those extracted constraints before training the relation-aware DDE retriever:
+
+```bash
+python embed_question_analysis.py \
+  -d cwq \
+  --split test \
+  --analysis_path data_files/cwq/question_analysis/test.qwen35flash.jsonl \
+  --overwrite
+```
+
+The retriever config loads `data_files/{dataset}/question_analysis_emb/gte-large-en-v1.5/{split}.pth` automatically. If the file is missing, DDE falls back to the original question embedding, so old checkpoints and partial extraction remain runnable.
 
 ### Training
 
